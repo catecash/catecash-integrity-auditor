@@ -32,12 +32,24 @@ docker compose up --build -d
 docker compose logs -f auditor
 ```
 
-The Compose example mounts an external secret directory read-only. Add one
-cookie and node entry per node. Set owner UID 10001 on `data/` and ensure that
-user can read the mounted cookie. The container publishes no ports and drops
-all Linux capabilities. `network_mode: host` is intended for a Linux
-auditor host with a trusted route to node RPC. Docker on macOS needs reachable
-hostnames rather than container loopback. Do not expose RPC publicly.
+The Compose example mounts a private home-directory secret folder read-only;
+the folder is outside the Docker build context. Add one cookie and node
+entry per node. Set owner UID 10001 on `data/` for a Linux deployment, or set
+`AUDITOR_UID` and `AUDITOR_GID` to your local numeric IDs on macOS. Ensure that
+user can read the mounted cookies. The container publishes no ports and drops
+all Linux capabilities. Docker on macOS can reach existing loopback SSH
+tunnels via `host.docker.internal`. Do not expose RPC publicly.
+
+For this local macOS candidate deployment, `config.json` points to loopback
+SSH forwards on ports 44332 and 44333. User LaunchAgents named
+`com.catecash.auditor.tunnel1`, `com.catecash.auditor.tunnel2`, and
+`com.catecash.auditor.cookies` keep the forwards running and refresh private
+cookie files in `~/.catecash/auditor-secrets` every 60 seconds. The refresh
+helper source is `scripts/refresh-rpc-cookies.sh`; its installed copy is under
+`~/.catecash/auditor/`. These are transport helpers; the auditor
+itself runs only in Docker. The private SSH key stays on the Mac host and is
+never mounted into the container. This is a private mainnet candidate network,
+not a reviewed public mainnet release.
 
 For a one-time local run:
 
@@ -47,8 +59,10 @@ python3 auditor.py status --db data/history.sqlite3
 python3 -m unittest -v
 ```
 
-The full scan takes two RPC calls per height per node and can be expensive as
-the chain grows. Set `poll_seconds` accordingly. If a tip changes during the
-scan, that pass is discarded and the next cycle retries; no transient hashes
-enter the history. Back up all SQLite database files together while the app is
-running, or stop it before copying the database.
+Each cycle reads every historical hash in batches of 100 and fetches full block
+details for new or changed hashes. A first run against an empty history fetches
+all blocks and takes longer. Set `poll_seconds` accordingly. If a block at or
+below the starting tip changes during a scan, that pass is discarded and the
+next cycle retries; new blocks above that tip do not invalidate the scan. Back
+up all SQLite database files together while the app is running, or stop it
+before copying the database.

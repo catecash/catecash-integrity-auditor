@@ -28,6 +28,28 @@ def rpc(node, method, params=None):
     return body["result"]
 
 
+def rpc_batch(node, calls):
+    payload = json.dumps([{"jsonrpc": "2.0", "id": index, "method": method,
+                           "params": params} for index, (method, params) in enumerate(calls)]).encode()
+    headers = {"Content-Type": "application/json"}
+    if node.get("cookie_file"):
+        cookie = Path(node["cookie_file"]).read_text().strip()
+        headers["Authorization"] = "Basic " + base64.b64encode(cookie.encode()).decode()
+    with urlopen(Request(node["url"], payload, headers), timeout=60) as response:
+        body = json.load(response)
+    if not isinstance(body, list) or len(body) != len(calls):
+        raise ValueError("incomplete RPC batch response")
+    results = {}
+    for item in body:
+        index = item.get("id")
+        if type(index) is not int or index < 0 or index >= len(calls) or index in results:
+            raise ValueError("invalid RPC batch response ID")
+        if item.get("error") is not None:
+            raise RuntimeError(f"{calls[index][0]}: {item['error']}")
+        results[index] = item["result"]
+    return [results[index] for index in range(len(calls))]
+
+
 def stamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -91,36 +113,59 @@ def scan_node(db, node, config):
     previous = None
     rows = []
     pending_events = []
-    for h in range(height + 1):
-        block_hash = rpc(node, "getblockhash", [h]).lower()
-        if not valid_hash(block_hash):
-            raise ValueError(f"invalid hash at {h}")
-        block = rpc(node, "getblock", [block_hash, 1])
-        if block.get("hash", "").lower() != block_hash or block.get("height") != h:
-            raise ValueError(f"invalid block response at height {h}")
-        parent = block.get("previousblockhash")
-        if h and (not isinstance(parent, str) or parent.lower() != previous):
-            pending_events.append(("broken_parent_link", f"{name}:{h}", {"hash": block_hash, "parent": parent, "expected": previous}))
-        if h == 0 and block_hash != config["genesis"].lower():
-            pending_events.append(("wrong_genesis", name, {"actual": block_hash, "expected": config["genesis"]}))
-        supply = supply_of(block)
-        if supply is not None and (supply < 0 or supply > h * int(config["subsidy_zat"])):
-            pending_events.append(("supply_bound_exceeded", f"{name}:{h}", {"hash": block_hash,
-                  "supply_zat": str(supply), "maximum_zat": str(h * int(config["subsidy_zat"]))}))
-        rows.append((h, block_hash, parent, supply))
-        previous = block_hash
+    for offset in range(0, height + 1, 100):
+        heights = list(range(offset, min(offset + 100, height + 1)))
+        hashes = rpc_batch(node, [("getblockhash", [h]) for h in heights])
+        if any(not valid_hash(value) for value in hashes):
+            raise ValueError(f"invalid hash in batch starting at {offset}")
+        known = []
+        fetch = []
+        for h, value in zip(heights, hashes):
+            prior = db.execute("SELECT hash,previous_hash,supply_zat FROM observations WHERE node=? AND height=? ORDER BY id DESC LIMIT 1", (name, h)).fetchone()
+            known.append(prior)
+            if prior is None or prior[0] != value.lower() or prior[2] is None or (h and prior[1] is None):
+                fetch.append((h, value))
+        details = rpc_batch(node, [("getblock", [value, 1]) for _, value in fetch]) if fetch else []
+        blocks = {h: block for (h, _), block in zip(fetch, details)}
+        for h, block_hash, prior in zip(heights, hashes, known):
+            block_hash = block_hash.lower()
+            block = blocks.get(h)
+            if block is not None:
+                if block.get("hash", "").lower() != block_hash or block.get("height") != h:
+                    raise ValueError(f"invalid block response at height {h}")
+                parent = block.get("previousblockhash")
+                supply = supply_of(block)
+            else:
+                parent = prior[1]
+                supply = int(prior[2])
+            if h and (not isinstance(parent, str) or parent.lower() != previous):
+                pending_events.append(("broken_parent_link", f"{name}:{h}", {"hash": block_hash, "parent": parent, "expected": previous}))
+            if h == 0 and block_hash != config["genesis"].lower():
+                pending_events.append(("wrong_genesis", name, {"actual": block_hash, "expected": config["genesis"]}))
+            if supply is not None and (supply < 0 or supply > h * int(config["subsidy_zat"])):
+                pending_events.append(("supply_bound_exceeded", f"{name}:{h}", {"hash": block_hash,
+                      "supply_zat": str(supply), "maximum_zat": str(h * int(config["subsidy_zat"]))}))
+            rows.append((h, block_hash, parent, supply, prior, block is not None))
+            previous = block_hash
     current = rpc(node, "getblockchaininfo")
-    if current["blocks"] != height or current["bestblockhash"].lower() != info["bestblockhash"].lower() or rows[-1][1] != info["bestblockhash"].lower():
+    if (current["blocks"] < height
+            or (current["blocks"] == height and current["bestblockhash"].lower() != info["bestblockhash"].lower())
+            or rpc(node, "getblockhash", [height]).lower() != info["bestblockhash"].lower()
+            or rows[-1][1] != info["bestblockhash"].lower()):
         event(db, "tip_changed_during_scan", name, {"start_tip": info["bestblockhash"], "current_tip": current["bestblockhash"]})
         return None
     for kind, subject, details in pending_events:
         event(db, kind, subject, details)
-    for h, block_hash, parent, supply in rows:
-        prior = db.execute("SELECT hash FROM observations WHERE node=? AND height=? ORDER BY id LIMIT 1", (name, h)).fetchone()
+    for h, block_hash, parent, supply, prior, fetched in rows:
         if prior and prior[0] != block_hash:
             event(db, "historical_replacement", f"{name}:{h}", {"old_hash": prior[0], "new_hash": block_hash})
-        db.execute("INSERT OR IGNORE INTO observations(observed_at,node,height,hash,previous_hash,supply_zat) VALUES(?,?,?,?,?,?)",
-                   (stamp(), name, h, block_hash, parent, str(supply) if supply is not None else None))
+        if prior and prior[0] == block_hash:
+            if fetched:
+                db.execute("UPDATE observations SET previous_hash=?,supply_zat=? WHERE node=? AND height=? AND hash=?",
+                           (parent, str(supply) if supply is not None else None, name, h, block_hash))
+        else:
+            db.execute("INSERT INTO observations(observed_at,node,height,hash,previous_hash,supply_zat) VALUES(?,?,?,?,?,?)",
+                       (stamp(), name, h, block_hash, parent, str(supply) if supply is not None else None))
     db.execute("INSERT INTO scans(observed_at,node,height,tip_hash) VALUES(?,?,?,?)", (stamp(), name, height, rows[-1][1]))
     return [row[1] for row in rows]
 

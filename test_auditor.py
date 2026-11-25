@@ -14,28 +14,38 @@ B = "c" * 64
 class AuditorTests(unittest.TestCase):
     def test_replacement_and_supply_are_recorded(self):
         chain = [GENESIS, A]
+        block_reads = 0
         with tempfile.TemporaryDirectory() as temporary:
             db = auditor.open_db(Path(temporary) / "history.sqlite3")
             config = {"network": "catecash-mainnet", "genesis": GENESIS,
                       "subsidy_zat": 500, "nodes": [{"name": "one"}]}
 
             def fake_rpc(node, method, params=None):
+                nonlocal block_reads
                 if method == "getblockchaininfo":
                     return {"chain": "catecash-mainnet", "blocks": len(chain) - 1,
                             "bestblockhash": chain[-1]}
                 if method == "getblockhash":
                     return chain[params[0]]
                 if method == "getblock":
+                    block_reads += 1
                     h = chain.index(params[0])
                     return {"hash": chain[h], "height": h,
                             "previousblockhash": chain[h - 1] if h else None,
                             "chainSupply": {"chainValueZat": str(h * 500)}}
                 raise AssertionError(method)
 
-            with patch.object(auditor, "rpc", side_effect=fake_rpc):
+            def fake_batch(node, calls):
+                return [fake_rpc(node, method, params) for method, params in calls]
+
+            with patch.object(auditor, "rpc", side_effect=fake_rpc), patch.object(auditor, "rpc_batch", side_effect=fake_batch):
                 self.assertEqual(auditor.audit(db, config), {"one": 1})
+                self.assertEqual(block_reads, 2)
+                self.assertEqual(auditor.audit(db, config), {"one": 1})
+                self.assertEqual(block_reads, 2)
                 chain[1] = B
                 self.assertEqual(auditor.audit(db, config), {"one": 1})
+                self.assertEqual(block_reads, 3)
             observed = db.execute("SELECT hash FROM observations WHERE height=1 ORDER BY id").fetchall()
             self.assertEqual(observed, [(A,), (B,)])
             kinds = [row[0] for row in db.execute("SELECT kind FROM events")]
@@ -59,7 +69,10 @@ class AuditorTests(unittest.TestCase):
                 return {"hash": GENESIS, "height": 0,
                         "chainSupply": {"chainValueZat": "0"}}
 
-            with patch.object(auditor, "rpc", side_effect=fake_rpc):
+            def fake_batch(node, calls):
+                return [fake_rpc(node, method, params) for method, params in calls]
+
+            with patch.object(auditor, "rpc", side_effect=fake_rpc), patch.object(auditor, "rpc_batch", side_effect=fake_batch):
                 self.assertEqual(auditor.audit(db, config), {"one": None})
             self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
 
