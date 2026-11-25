@@ -18,7 +18,9 @@ independent consensus review for those claims. Zebra currently does not offer
 ## Run
 
 Copy `config.example.json` to ignored `config.json`. Set each node URL and
-cookie file. Use at least two independently operated nodes for disagreement
+cookie file. The example loopback URL assumes an existing private SSH tunnel
+on the auditor host; it does not require exposing node RPC or enabling new
+methods. Use at least two independently operated nodes for disagreement
 checks. Keep RPC bound to loopback or a trusted private network, and mount
 each cookie read-only from outside the Docker build context. Store `data/` on
 an auditor host separate from the nodes, with backups outside the nodes.
@@ -30,9 +32,10 @@ docker compose up --build -d
 docker compose logs -f auditor
 ```
 
-The Compose example mounts one node cookie. Add read-only mounts and node
-entries for other nodes. Set owner UID 10001 on `data/` and ensure that user
-can read the mounted cookie. `network_mode: host` is intended for a Linux
+The Compose example mounts an external secret directory read-only. Add one
+cookie and node entry per node. Set owner UID 10001 on `data/` and ensure that
+user can read the mounted cookie. The container publishes no ports and drops
+all Linux capabilities. `network_mode: host` is intended for a Linux
 auditor host with a trusted route to node RPC. Docker on macOS needs reachable
 hostnames rather than container loopback. Do not expose RPC publicly.
 
