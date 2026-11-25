@@ -1,0 +1,9 @@
+{
+  "network": "catecash-mainnet",
+  "genesis": "050bf7476db81684aeb38337fc931bd8bc4480fde43fb0a14fef172f85c5c323",
+  "subsidy_zat": 500000000000,
+  "poll_seconds": 60,
+  "nodes": [
+    {"name": "node1", "url": "http://127.0.0.1:34332/", "cookie_file": "/secrets/node1.cookie"}
+  ]
+}

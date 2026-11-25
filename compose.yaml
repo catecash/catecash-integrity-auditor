@@ -1,0 +1,12 @@
+services:
+  auditor:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    user: "10001:10001"
+    volumes:
+      - ./config.json:/config/config.json:ro
+      - ./data:/data
+      - /var/lib/catecash/rpc/.cookie:/secrets/node1.cookie:ro
+    command: ["run", "--config", "/config/config.json", "--db", "/data/history.sqlite3"]

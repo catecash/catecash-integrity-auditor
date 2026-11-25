@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Read-only Catecash RPC auditor with an independent, persistent history."""
+
+import argparse
+import base64
+import hashlib
+import json
+import sqlite3
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+
+def rpc(node, method, params=None):
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                          "params": params or []}).encode()
+    headers = {"Content-Type": "application/json"}
+    if node.get("cookie_file"):
+        cookie = Path(node["cookie_file"]).read_text().strip()
+        headers["Authorization"] = "Basic " + base64.b64encode(cookie.encode()).decode()
+    request = Request(node["url"], payload, headers)
+    with urlopen(request, timeout=15) as response:
+        body = json.load(response)
+    if body.get("error") is not None:
+        raise RuntimeError(f"{method}: {body['error']}")
+    return body["result"]
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def valid_hash(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
+
+
+def open_db(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=FULL")
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS observations (
+          id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, node TEXT NOT NULL,
+          height INTEGER NOT NULL, hash TEXT NOT NULL, previous_hash TEXT,
+          supply_zat TEXT, UNIQUE(node,height,hash));
+        CREATE TABLE IF NOT EXISTS events (
+          id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, kind TEXT NOT NULL,
+          subject TEXT NOT NULL, details TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS scans (
+          id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, node TEXT NOT NULL,
+          height INTEGER NOT NULL, tip_hash TEXT NOT NULL);
+    """)
+    return db
+
+
+def event(db, kind, subject, details):
+    data = json.dumps(details, sort_keys=True)
+    fingerprint = hashlib.sha256(f"{kind}\0{subject}\0{data}".encode()).hexdigest()
+    cur = db.execute("INSERT OR IGNORE INTO events(observed_at,kind,subject,details,fingerprint) VALUES(?,?,?,?,?)",
+                     (stamp(), kind, subject, data, fingerprint))
+    if cur.rowcount:
+        print(json.dumps({"event": kind, "subject": subject, "details": details}), flush=True)
+
+
+def supply_of(block):
+    supply = block.get("chainSupply")
+    if supply is not None and supply.get("chainValueZat") is not None:
+        return int(supply["chainValueZat"])
+    pools = block.get("valuePools")
+    if pools is not None:
+        return sum(int(pool["chainValueZat"]) for pool in pools)
+    return None
+
+
+def scan_node(db, node, config):
+    name = node["name"]
+    info = rpc(node, "getblockchaininfo")
+    height = int(info["blocks"])
+    if height < 0 or height > 100_000_000:
+        raise ValueError("implausible node height")
+    if info["chain"] != config["network"]:
+        event(db, "wrong_network", name, {"reported": info["chain"]})
+        return None
+    old = db.execute("SELECT height,tip_hash FROM scans WHERE node=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+    if old and height < old[0]:
+        event(db, "chain_reset_or_rollback", name, {"old_height": old[0], "new_height": height,
+                                                     "old_tip": old[1], "new_tip": info["bestblockhash"]})
+    previous = None
+    rows = []
+    pending_events = []
+    for h in range(height + 1):
+        block_hash = rpc(node, "getblockhash", [h]).lower()
+        if not valid_hash(block_hash):
+            raise ValueError(f"invalid hash at {h}")
+        block = rpc(node, "getblock", [block_hash, 1])
+        if block.get("hash", "").lower() != block_hash or block.get("height") != h:
+            raise ValueError(f"invalid block response at height {h}")
+        parent = block.get("previousblockhash")
+        if h and (not isinstance(parent, str) or parent.lower() != previous):
+            pending_events.append(("broken_parent_link", f"{name}:{h}", {"hash": block_hash, "parent": parent, "expected": previous}))
+        if h == 0 and block_hash != config["genesis"].lower():
+            pending_events.append(("wrong_genesis", name, {"actual": block_hash, "expected": config["genesis"]}))
+        supply = supply_of(block)
+        if supply is not None and (supply < 0 or supply > h * int(config["subsidy_zat"])):
+            pending_events.append(("supply_bound_exceeded", f"{name}:{h}", {"hash": block_hash,
+                  "supply_zat": str(supply), "maximum_zat": str(h * int(config["subsidy_zat"]))}))
+        rows.append((h, block_hash, parent, supply))
+        previous = block_hash
+    current = rpc(node, "getblockchaininfo")
+    if current["blocks"] != height or current["bestblockhash"].lower() != info["bestblockhash"].lower() or rows[-1][1] != info["bestblockhash"].lower():
+        event(db, "tip_changed_during_scan", name, {"start_tip": info["bestblockhash"], "current_tip": current["bestblockhash"]})
+        return None
+    for kind, subject, details in pending_events:
+        event(db, kind, subject, details)
+    for h, block_hash, parent, supply in rows:
+        prior = db.execute("SELECT hash FROM observations WHERE node=? AND height=? ORDER BY id LIMIT 1", (name, h)).fetchone()
+        if prior and prior[0] != block_hash:
+            event(db, "historical_replacement", f"{name}:{h}", {"old_hash": prior[0], "new_hash": block_hash})
+        db.execute("INSERT OR IGNORE INTO observations(observed_at,node,height,hash,previous_hash,supply_zat) VALUES(?,?,?,?,?,?)",
+                   (stamp(), name, h, block_hash, parent, str(supply) if supply is not None else None))
+    db.execute("INSERT INTO scans(observed_at,node,height,tip_hash) VALUES(?,?,?,?)", (stamp(), name, height, rows[-1][1]))
+    return [row[1] for row in rows]
+
+
+def audit(db, config):
+    results = {}
+    for node in config["nodes"]:
+        try:
+            results[node["name"]] = scan_node(db, node, config)
+        except (OSError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
+            event(db, "node_unavailable", node["name"], {"error": str(exc)})
+            results[node["name"]] = None
+        db.commit()
+    good = {name: hashes for name, hashes in results.items() if hashes is not None}
+    if len(good) >= 2:
+        common_height = min(len(hashes) for hashes in good.values()) - 1
+        values = {name: hashes[common_height] for name, hashes in good.items()}
+        if len(set(values.values())) > 1:
+            event(db, "network_disagreement", str(common_height), values)
+    db.commit()
+    return {name: (len(hashes) - 1 if hashes is not None else None) for name, hashes in results.items()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("once", "run", "status"))
+    parser.add_argument("--config", type=Path, default=Path("config.json"))
+    parser.add_argument("--db", type=Path, default=Path("data/history.sqlite3"))
+    args = parser.parse_args()
+    db = open_db(args.db)
+    if args.mode == "status":
+        rows = db.execute("SELECT node,height,tip_hash,observed_at FROM scans WHERE id IN (SELECT MAX(id) FROM scans GROUP BY node)").fetchall()
+        count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        print(json.dumps({"latest_scans": rows, "event_count": count}))
+        return 0
+    config = json.loads(args.config.read_text())
+    if not valid_hash(config["genesis"]) or not config["nodes"] or int(config["subsidy_zat"]) <= 0:
+        parser.error("invalid genesis, subsidy or node list")
+    while True:
+        print(json.dumps({"checked_at": stamp(), "heights": audit(db, config)}), flush=True)
+        if args.mode == "once":
+            return 0
+        time.sleep(max(1, int(config.get("poll_seconds", 60))))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
