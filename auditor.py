@@ -61,8 +61,9 @@ def valid_hash(value):
 def open_db(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
-    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA journal_mode=DELETE")
     db.execute("PRAGMA synchronous=FULL")
+    db.execute("PRAGMA busy_timeout=5000")
     db.executescript("""
         CREATE TABLE IF NOT EXISTS observations (
           id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL, node TEXT NOT NULL,
@@ -195,12 +196,13 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("config.json"))
     parser.add_argument("--db", type=Path, default=Path("data/history.sqlite3"))
     args = parser.parse_args()
-    db = open_db(args.db)
     if args.mode == "status":
+        db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True, timeout=5)
         rows = db.execute("SELECT node,height,tip_hash,observed_at FROM scans WHERE id IN (SELECT MAX(id) FROM scans GROUP BY node)").fetchall()
         count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         print(json.dumps({"latest_scans": rows, "event_count": count}))
         return 0
+    db = open_db(args.db)
     config = json.loads(args.config.read_text())
     if not valid_hash(config["genesis"]) or not config["nodes"] or int(config["subsidy_zat"]) <= 0:
         parser.error("invalid genesis, subsidy or node list")
