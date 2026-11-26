@@ -66,8 +66,8 @@ class NotifierTests(unittest.TestCase):
 
     def test_every_completed_pair_sends_positive(self):
         self.config["mail"]["positive_cadence"] = "every_scan"
-        for node in ("one", "two"):
-            self.scan(node, self.now)
+        self.scan("one", self.now)
+        self.scan("two", self.now + timedelta(seconds=20))
         self.check(self.now)
         self.scan("one", self.now + timedelta(minutes=1))
         self.check(self.now + timedelta(minutes=1))

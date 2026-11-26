@@ -30,13 +30,14 @@ def latest_view(db, names, stale_seconds, now):
     scans = {}
     problems = []
     for name in names:
-        row = db.execute("SELECT height,tip_hash,observed_at FROM scans WHERE node=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        row = db.execute("SELECT id,height,tip_hash,observed_at FROM scans WHERE node=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
         if row is None:
             problems.append(f"{name}: no completed scan")
             continue
-        height, tip, observed_at = row
+        scan_id, height, tip, observed_at = row
         age = (now - parse_time(observed_at)).total_seconds()
-        scans[name] = {"height": height, "tip": tip, "observed_at": observed_at, "age_seconds": round(age)}
+        scans[name] = {"id": scan_id, "height": height, "tip": tip,
+                       "observed_at": observed_at, "age_seconds": round(age)}
         if age > stale_seconds:
             problems.append(f"{name}: last scan is {round(age)} seconds old")
     if len(scans) == len(names) and len(names) > 1:
@@ -137,9 +138,10 @@ def check_once(db, config, state, now, send):
     else:
         last_positive = parse_time(state["last_positive_at"]) if state.get("last_positive_at") else None
         cadence = mail.get("positive_cadence", "daily")
-        new_pair = min(item["observed_at"] for item in scans.values())
+        last_ids = state.get("last_positive_scan_ids")
+        completed_pair = bool(last_ids) and all(scans[name]["id"] > last_ids.get(name, 0) for name in names)
         should_send = (state["status"] != "positive" or
-                       (cadence == "every_scan" and new_pair != state.get("last_positive_scan")) or
+                       (cadence == "every_scan" and completed_pair) or
                        (cadence == "daily" and (last_positive is None or (now - last_positive).total_seconds() >= 86400)))
         subject = "Catecash audit OK"
         label = "POSITIVE"
@@ -151,8 +153,10 @@ def check_once(db, config, state, now, send):
             state["failure_at"] = max((event[1] for event in events), default=now.isoformat())
         else:
             state["last_positive_at"] = now.isoformat()
-            state["last_positive_scan"] = min(item["observed_at"] for item in scans.values())
+            state["last_positive_scan_ids"] = {name: item["id"] for name, item in scans.items()}
             state["failure_at"] = None
+    if not negative and not state.get("last_positive_scan_ids"):
+        state["last_positive_scan_ids"] = {name: item["id"] for name, item in scans.items()}
     state["status"] = "negative" if negative else "positive"
     if events:
         state["last_event_id"] = events[-1][0]
