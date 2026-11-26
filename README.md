@@ -44,12 +44,34 @@ For this local macOS candidate deployment, `config.json` points to loopback
 SSH forwards on ports 44332 and 44333. User LaunchAgents named
 `com.catecash.auditor.tunnel1`, `com.catecash.auditor.tunnel2`, and
 `com.catecash.auditor.cookies` keep the forwards running and refresh private
-cookie files in `~/.catecash/auditor-secrets` every 60 seconds. The refresh
+cookie files in `~/.catecash/auditor-secrets/rpc` every 60 seconds. The refresh
 helper source is `scripts/refresh-rpc-cookies.sh`; its installed copy is under
 `~/.catecash/auditor/`. These are transport helpers; the auditor
 itself runs only in Docker. The private SSH key stays on the Mac host and is
 never mounted into the container. This is a private mainnet candidate network,
 not a reviewed public mainnet release.
+
+## Email results
+
+The optional notifier is a second read-only container that watches the audit
+database. It emails each completed two-node audit when
+`mail.positive_cadence` is `every_scan`, sends new negative events promptly,
+and emails a recovery after both nodes complete fresh scans. It also alerts
+when either node's latest completed scan is older than
+`mail.stale_seconds`. The two containers have no published ports. The
+notifier cannot send while Docker Desktop or the Mac is off.
+
+Gmail API keys cannot send mail. The notifier needs a one-time OAuth grant with
+the `gmail.send` scope. Run `scripts/authorize-gmail-send.py` with a Gmail OAuth
+desktop-client JSON using an environment that has `google-auth-oauthlib`, and
+save its output as `~/.catecash/auditor-secrets/mail/gmail-send-oauth.json`.
+The RPC and mail secret folders are mounted read-only into separate containers,
+outside the Docker build context.
+The Gmail account granted access must match `mail.sender`. Set
+`mail.recipients` to one or more destination addresses. No OAuth token or
+client secret belongs in `config.json`, Git, Docker build arguments, or image
+layers. `data/notifier-state.json` tracks deliveries so restarts do not resend
+every prior event.
 
 For a one-time local run:
 

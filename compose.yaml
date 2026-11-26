@@ -10,5 +10,19 @@ services:
     volumes:
       - ./config.json:/config/config.json:ro
       - ./data:/data
-      - ${HOME}/.catecash/auditor-secrets:/secrets:ro
+      - ${HOME}/.catecash/auditor-secrets/rpc:/secrets:ro
     command: ["run", "--config", "/config/config.json", "--db", "/data/history.sqlite3"]
+  notifier:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    user: "${AUDITOR_UID:-10001}:${AUDITOR_GID:-10001}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    volumes:
+      - ./config.json:/config/config.json:ro
+      - ./data:/data
+      - ${HOME}/.catecash/auditor-secrets/mail:/mail-secrets:ro
+    entrypoint: ["python", "/app/notifier.py"]
+    command: ["--config", "/config/config.json", "--db", "/data/history.sqlite3", "--state", "/data/notifier-state.json"]

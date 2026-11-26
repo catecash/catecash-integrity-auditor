@@ -2,7 +2,7 @@
 set -eu
 umask 077
 
-SECRET_DIR="$HOME/.catecash/auditor-secrets"
+SECRET_DIR="$HOME/.catecash/auditor-secrets/rpc"
 KEY_FILE="$HOME/.ssh/catecash_mainnet_ed25519"
 REMOTE_COOKIE=/var/lib/catecash-mainnet-candidate/.cache/zebra/.cookie
 

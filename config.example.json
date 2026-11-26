@@ -2,8 +2,15 @@
   "network": "catecash-mainnet",
   "genesis": "050bf7476db81684aeb38337fc931bd8bc4480fde43fb0a14fef172f85c5c323",
   "subsidy_zat": 500000000000,
-  "poll_seconds": 60,
+  "poll_seconds": 300,
   "nodes": [
     {"name": "node1", "url": "http://127.0.0.1:34332/", "cookie_file": "/secrets/node1.cookie"}
-  ]
+  ],
+  "mail": {
+    "sender": "your-authorized-gmail@example.com",
+    "recipients": ["your-address@example.com"],
+    "credential_file": "/mail-secrets/gmail-send-oauth.json",
+    "positive_cadence": "every_scan",
+    "stale_seconds": 900
+  }
 }

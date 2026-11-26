@@ -46,6 +46,8 @@ class AuditorTests(unittest.TestCase):
                 chain[1] = B
                 self.assertEqual(auditor.audit(db, config), {"one": 1})
                 self.assertEqual(block_reads, 3)
+                chain[1] = A
+                self.assertEqual(auditor.audit(db, config), {"one": 1})
             observed = db.execute("SELECT hash FROM observations WHERE height=1 ORDER BY id").fetchall()
             self.assertEqual(observed, [(A,), (B,)])
             kinds = [row[0] for row in db.execute("SELECT kind FROM events")]

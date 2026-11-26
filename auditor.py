@@ -165,7 +165,7 @@ def scan_node(db, node, config):
                 db.execute("UPDATE observations SET previous_hash=?,supply_zat=? WHERE node=? AND height=? AND hash=?",
                            (parent, str(supply) if supply is not None else None, name, h, block_hash))
         else:
-            db.execute("INSERT INTO observations(observed_at,node,height,hash,previous_hash,supply_zat) VALUES(?,?,?,?,?,?)",
+            db.execute("INSERT OR IGNORE INTO observations(observed_at,node,height,hash,previous_hash,supply_zat) VALUES(?,?,?,?,?,?)",
                        (stamp(), name, h, block_hash, parent, str(supply) if supply is not None else None))
     db.execute("INSERT INTO scans(observed_at,node,height,tip_hash) VALUES(?,?,?,?)", (stamp(), name, height, rows[-1][1]))
     return [row[1] for row in rows]
