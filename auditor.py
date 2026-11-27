@@ -98,8 +98,22 @@ def supply_of(block):
     return None
 
 
+def first_changed_height(node, rows, comparison_height):
+    """Find the first differing hash in the scanned and current chain prefixes."""
+    low, high = 0, comparison_height
+    while low < high:
+        middle = (low + high) // 2
+        if rpc(node, "getblockhash", [middle]).lower() == rows[middle][1]:
+            low = middle + 1
+        else:
+            high = middle
+    current_hash = rpc(node, "getblockhash", [low]).lower()
+    return (low, current_hash) if current_hash != rows[low][1] else (None, None)
+
+
 def scan_node(db, node, config):
     name = node["name"]
+    scan_started_at = stamp()
     info = rpc(node, "getblockchaininfo")
     height = int(info["blocks"])
     if height < 0 or height > 100_000_000:
@@ -149,11 +163,34 @@ def scan_node(db, node, config):
             rows.append((h, block_hash, parent, supply, prior, block is not None))
             previous = block_hash
     current = rpc(node, "getblockchaininfo")
+    current_height = int(current["blocks"])
+    current_hash_at_start_height = (rpc(node, "getblockhash", [height]).lower()
+                                    if current_height >= height else None)
     if (current["blocks"] < height
             or (current["blocks"] == height and current["bestblockhash"].lower() != info["bestblockhash"].lower())
-            or rpc(node, "getblockhash", [height]).lower() != info["bestblockhash"].lower()
+            or current_hash_at_start_height != info["bestblockhash"].lower()
             or rows[-1][1] != info["bestblockhash"].lower()):
-        event(db, "tip_changed_during_scan", name, {"start_tip": info["bestblockhash"], "current_tip": current["bestblockhash"]})
+        details = {"scan_started_at": scan_started_at, "scan_ended_at": stamp(),
+                   "start_height": height, "start_tip": info["bestblockhash"],
+                   "current_height": current_height, "current_tip": current["bestblockhash"],
+                   "current_hash_at_start_height": current_hash_at_start_height}
+        try:
+            comparison_height = min(height, current_height)
+            comparison_hash_before = (current_hash_at_start_height if comparison_height == height else
+                                      rpc(node, "getblockhash", [comparison_height]).lower())
+            changed, changed_hash = first_changed_height(node, rows, comparison_height)
+            comparison_hash_after = rpc(node, "getblockhash", [comparison_height]).lower()
+            if comparison_hash_before == comparison_hash_after:
+                details["first_changed_height"] = (changed if changed is not None else
+                                                   current_height + 1 if current_height < height else None)
+                if changed is not None:
+                    details["old_hash_at_first_changed_height"] = rows[changed][1]
+                    details["current_hash_at_first_changed_height"] = changed_hash
+            else:
+                details["diagnostic_unstable"] = True
+        except (OSError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
+            details["diagnostic_error"] = str(exc)
+        event(db, "tip_changed_during_scan", name, details)
         return None
     for kind, subject, details in pending_events:
         event(db, kind, subject, details)

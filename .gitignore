@@ -3,5 +3,15 @@ data/
 __pycache__/
 *.pyc
 .env
+.env.*
 config.json
 .local/
+secrets/
+private/
+*.cookie
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*token*.json

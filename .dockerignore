@@ -2,3 +2,4 @@
 !Dockerfile
 !auditor.py
 !notifier.py
+!miner_monitor.py

@@ -61,6 +61,22 @@ when either node's latest completed scan is older than
 `mail.stale_seconds`. The two containers have no published ports. The
 notifier cannot send while Docker Desktop or the Mac is off.
 
+## Mining concentration monitor
+
+The separate `miner-monitor` container checks the last 100 blocks after three
+confirmations once per minute. It emails the configured recipients when a
+visible coinbase payout address appears in at least 40% of those blocks, with
+a six-hour cooldown per address. It uses the auditor's read-only RPC cookies and
+Gmail credential, with its own state in `data/miner-monitor-state.json`.
+Set `miner_monitor.window`, `confirmations`, `threshold`, `interval_seconds`,
+and `cooldown_seconds` in `config.json` to change these defaults.
+
+The monitor checks that all configured nodes agree at the end of the window
+before sending a concentration alert. A disagreement is handled by the
+integrity auditor. Block share is an estimate of mining concentration, not a
+direct measurement of hash power. Payout addresses do not identify peer IPs;
+blocking a peer would not prevent a miner from relaying blocks elsewhere.
+
 Gmail API keys cannot send mail. The notifier needs a one-time OAuth grant with
 the `gmail.send` scope. Run `scripts/authorize-gmail-send.py` with a Gmail OAuth
 desktop-client JSON using an environment that has `google-auth-oauthlib`, and
@@ -85,6 +101,10 @@ Each cycle reads every historical hash in batches of 100 and fetches full block
 details for new or changed hashes. A first run against an empty history fetches
 all blocks and takes longer. Set `poll_seconds` accordingly. If a block at or
 below the starting tip changes during a scan, that pass is discarded and the
-next cycle retries; new blocks above that tip do not invalidate the scan. Back
+next cycle retries. The event records the scan interval, both tip heights and
+hashes, the current hash at the original tip height, and the first changed
+height with both hashes when the follow-up comparison stays stable. New blocks
+above the starting tip do not invalidate
+the scan. Back
 up all SQLite database files together while the app is running, or stop it
 before copying the database.
