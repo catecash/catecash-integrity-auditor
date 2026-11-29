@@ -1,5 +1,7 @@
 # Catecash integrity auditor
 
+[Get started with Codex](CODEX.md): installation, credentials, launch, and monitoring.
+
 A separate, read-only app for the Catecash Zebra JSON-RPC interface. It scans
 every height from genesis to the current tip on each cycle. Its SQLite history
 is outside the node state and retains every distinct hash ever observed at a
@@ -14,6 +16,51 @@ bound; it does **not** independently validate Equihash, transaction consensus,
 or the full monetary rules. Use a separately operated validating node and
 independent consensus review for those claims. Zebra currently does not offer
 `verifychain`, `getchaintips`, or `gettxoutsetinfo` on this fork.
+
+## Full genesis-to-tip consensus audit
+
+`end_to_end.py` starts a new Catecash Zebra container with an **empty state**,
+`consensus.checkpoint_sync = false`, and mining disabled. It requires the
+consensus router to report `max_checkpoint_height=Height(0)`, so blocks after the
+hardcoded genesis are checked by Zebra's semantic block and transaction
+verifiers rather than accepted through later checkpoints. This includes
+Equihash and difficulty, transaction scripts and signatures, shielded proofs,
+input availability, value balance, coinbase subsidy and fees under the rules
+implemented by that image. It then scans every height of at least two live
+RPC nodes and the fresh verifier, checks links/genesis/supply bounds and common
+hashes, and counts coinbase and non-coinbase transactions through the snapshot
+height. A failed check gives a nonzero exit status and a JSON report.
+
+The verifier uses the **same Zebra codebase** as the nodes, so this is a fresh
+consensus validation, not an independent implementation or a cryptographic
+proof of software correctness. The genesis block is anchored by its compiled
+hash; Zebra's full semantic path starts at height 1. Only transactions in the
+agreed canonical chain are covered. Orphaned, mempool, or wallet-local
+transactions need separate investigation. The snapshot height is fixed at
+startup; blocks mined after that height are outside that run's scope.
+
+Use a host-reachable copy of `config.json` with at least two private RPC nodes.
+Keep cookie paths in an ignored local file, and use a trusted Catecash mainnet
+P2P seed. The local-node image must expose its cookie-authenticated Zebra RPC
+through port 34342, as `catecash-zebra-local:mainnet` does. Docker publishes
+the verifier RPC on host loopback only. The output directory must be new and
+empty; it retains the full verifier state, log, SQLite scan and `report.json`.
+No live node state is mounted or changed.
+
+```sh
+python3 end_to_end.py \
+  --config .local/e2e-host.json \
+  --seed YOUR_TRUSTED_MAINNET_PEER:34333 \
+  --image catecash-zebra-local:mainnet \
+  --output data/e2e-$(date +%Y%m%d-%H%M%S)
+```
+
+The run may take tens of minutes and uses disk space for a full second copy of
+the chain. `report.json` records the image ID, snapshot hash, scan coverage,
+transaction counts and any errors. `non_coinbase_transactions.jsonl` lists
+each canonical non-coinbase transaction ID through the snapshot height. Keep
+the report and verifier log together when investigating an invalid block or a
+chain split.
 
 ## Run
 
