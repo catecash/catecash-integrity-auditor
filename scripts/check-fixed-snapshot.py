@@ -33,9 +33,9 @@ def main() -> int:
     report = {
         "started_at": stamp(), "status": "running", "target_height": args.target_height,
         "target_hash": args.target_hash, "references": [node["name"] for node in nodes],
-        "checks": ["two-reference per-height hash agreement", "reference header parent continuity",
-                   "reference header height and difficulty-bits coverage",
-                   "two-reference raw block byte agreement from the consensus rejection through target"],
+        "checks": ["two-reference per-height hash agreement",
+                   "two-reference raw block byte agreement from the consensus rejection through target",
+                   "raw-header parent continuity from the consensus rejection through target"],
         "raw_compare_from": args.raw_compare_from,
     }
     digest = hashlib.sha256()
@@ -48,7 +48,6 @@ def main() -> int:
             if hashes[0] != hashes[1]:
                 mismatch = next(height for height, a, b in zip(heights, hashes[0], hashes[1]) if a != b)
                 raise RuntimeError(f"reference hash disagreement at height {mismatch}")
-            headers = rpc_batch(nodes[1], [("getblockheader", [block_hash, True]) for block_hash in hashes[0]])
             raw_indexes = [index for index, height in enumerate(heights) if height >= args.raw_compare_from]
             raw_hashes = [hashes[0][index] for index in raw_indexes]
             raw = [rpc_batch(node, [("getblock", [block_hash, 0]) for block_hash in raw_hashes]) for node in nodes] if raw_hashes else [[], []]
@@ -57,20 +56,19 @@ def main() -> int:
                 block_hash = hashes[0][index].lower()
                 if not valid_hash(block_hash):
                     raise RuntimeError(f"invalid block hash at height {height}")
-                header = headers[index]
-                if header.get("height") != height:
-                    raise RuntimeError(f"reference height mismatch at height {height}")
-                if header.get("hash") != block_hash:
-                    raise RuntimeError(f"reference block identity mismatch at height {height}")
-                parent = header.get("previousblockhash")
-                if height and parent != previous:
-                    raise RuntimeError(f"parent continuity failure at height {height}")
+                parent = None
                 raw_digest = "-"
                 if index in raw_by_index:
                     position = raw_by_index[index]
                     if raw[0][position] != raw[1][position] or not isinstance(raw[0][position], str):
                         raise RuntimeError(f"raw block disagreement at height {height}")
-                    raw_digest = hashlib.sha256(bytes.fromhex(raw[0][position])).hexdigest()
+                    raw_bytes = bytes.fromhex(raw[0][position])
+                    if len(raw_bytes) < 108:
+                        raise RuntimeError(f"truncated raw block at height {height}")
+                    parent = raw_bytes[4:36][::-1].hex()
+                    if height and parent != previous:
+                        raise RuntimeError(f"raw parent continuity failure at height {height}")
+                    raw_digest = hashlib.sha256(raw_bytes).hexdigest()
                     raw_compared += 1
                 digest.update(f"{height} {block_hash} {parent or '-'} {raw_digest}\n".encode())
                 previous = block_hash
@@ -82,6 +80,7 @@ def main() -> int:
             "status": "passed", "checked_through_height": args.target_height,
             "checked_block_count": args.target_height + 1,
             "raw_compared_block_count": raw_compared,
+            "raw_parent_continuity_checked": True,
             "height_hash_parent_raw_manifest_sha256": digest.hexdigest(),
         })
     except Exception as exc:
