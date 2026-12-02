@@ -21,10 +21,11 @@ def main() -> int:
     parser.add_argument("--target-height", required=True, type=int)
     parser.add_argument("--target-hash", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--batch-size", type=int, default=20)
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     nodes = config.get("nodes", [])
-    if len(nodes) < 2 or args.target_height < 0 or not valid_hash(args.target_hash):
+    if len(nodes) < 2 or args.target_height < 0 or not valid_hash(args.target_hash) or args.batch_size < 1:
         parser.error("two references and a valid fixed snapshot are required")
     nodes = nodes[:2]
     report = {
@@ -37,8 +38,8 @@ def main() -> int:
     previous = None
     total_transactions = 0
     try:
-        for start in range(0, args.target_height + 1, 100):
-            heights = list(range(start, min(start + 100, args.target_height + 1)))
+        for start in range(0, args.target_height + 1, args.batch_size):
+            heights = list(range(start, min(start + args.batch_size, args.target_height + 1)))
             hashes = [rpc_batch(node, [("getblockhash", [height]) for height in heights]) for node in nodes]
             if hashes[0] != hashes[1]:
                 mismatch = next(height for height, a, b in zip(heights, hashes[0], hashes[1]) if a != b)
