@@ -22,7 +22,13 @@ image_version="$(docker run --rm --entrypoint /usr/local/bin/zebrad "$image" --v
   exit 1
 }
 
-python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" --output "$output"
+rpc_port="${AUDIT_RPC_PORT:-45342}"
+[[ "$rpc_port" =~ ^[0-9]+$ ]] && (( rpc_port >= 1 && rpc_port <= 65535 )) || {
+  echo "AUDIT_RPC_PORT must be an integer from 1 through 65535" >&2
+  exit 2
+}
+python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
+  --rpc-port "$rpc_port" --output "$output"
 python3 - "$output/report.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as source: report = json.load(source)
