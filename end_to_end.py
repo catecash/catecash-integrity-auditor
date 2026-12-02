@@ -57,7 +57,8 @@ def config_text(seed):
     ])
 
 
-def reference_snapshot(nodes, expected_network, expected_genesis):
+def reference_snapshot(nodes, expected_network, expected_genesis,
+                       fixed_height=None, fixed_hash=None):
     snapshots = {}
     for node in nodes:
         info = rpc(node, "getblockchaininfo")
@@ -67,12 +68,19 @@ def reference_snapshot(nodes, expected_network, expected_genesis):
             raise RuntimeError(f"{node['name']}: wrong genesis")
         snapshots[node["name"]] = {"height": int(info["blocks"]),
                                    "tip": info["bestblockhash"].lower()}
-    target = min(item["height"] for item in snapshots.values())
+    target = fixed_height if fixed_height is not None else min(
+        item["height"] for item in snapshots.values()
+    )
+    if any(item["height"] < target for item in snapshots.values()):
+        raise RuntimeError(f"a reference node is below fixed target height {target}")
     hashes = {node["name"]: rpc(node, "getblockhash", [target]).lower()
               for node in nodes}
     if len(set(hashes.values())) != 1:
         raise RuntimeError(f"reference nodes disagree at height {target}: {hashes}")
-    return target, next(iter(hashes.values())), snapshots
+    target_hash = next(iter(hashes.values()))
+    if fixed_hash is not None and target_hash != fixed_hash:
+        raise RuntimeError("reference nodes do not match the explicit fixed target hash")
+    return target, target_hash, snapshots
 
 
 def free_loopback_port(port):
@@ -120,7 +128,10 @@ def run(args):
         raise ValueError("--seed must be a host:port P2P address")
     if args.output.exists() and any(args.output.iterdir()):
         raise ValueError("output directory must be new or empty; fresh state is required")
-    target, target_hash, initial = reference_snapshot(nodes, config["network"], config["genesis"].lower())
+    target, target_hash, initial = reference_snapshot(
+        nodes, config["network"], config["genesis"].lower(),
+        args.target_height, args.target_hash,
+    )
     free_loopback_port(args.rpc_port)
     args.output.mkdir(parents=True, exist_ok=True, mode=0o700)
     args.output.chmod(0o700)
@@ -228,11 +239,17 @@ def main():
     parser.add_argument("--image", default="catecash-zebra-local:mainnet")
     parser.add_argument("--output", required=True, type=Path, help="new private output directory")
     parser.add_argument("--rpc-port", type=int, default=45342)
+    parser.add_argument("--target-height", type=int)
+    parser.add_argument("--target-hash")
     parser.add_argument("--timeout", type=int, default=3600, help="fresh sync deadline in seconds")
     parser.add_argument("--poll-seconds", type=int, default=5)
     args = parser.parse_args()
     if not (1 <= args.rpc_port <= 65535) or args.timeout <= 0 or args.poll_seconds <= 0:
         parser.error("RPC port, timeout and poll interval must be positive")
+    if (args.target_height is None) != (args.target_hash is None):
+        parser.error("--target-height and --target-hash must be used together")
+    if args.target_height is not None and (args.target_height < 0 or not valid_hash(args.target_hash)):
+        parser.error("invalid explicit target height or hash")
     try:
         result = run(args)
     except Exception as exc:
