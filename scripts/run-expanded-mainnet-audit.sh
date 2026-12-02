@@ -19,8 +19,10 @@ git -C "$build_source" diff --quiet "$rules_commit" "$build_commit" -- \
   echo "historical rules and build source differ in consensus-relevant files" >&2; exit 1;
 }
 mkdir -p "$output"
+failure_height="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failure"]["height"])' "$current_failure")"
 python3 "$repo/scripts/check-fixed-snapshot.py" --config "$config" --target-height "$height" \
-  --target-hash "$block_hash" --output "$output/reference-coverage.json"
+  --target-hash "$block_hash" --raw-compare-from "$failure_height" \
+  --batch-size "${REFERENCE_BATCH_SIZE:-100}" --output "$output/reference-coverage.json"
 python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
   --rpc-port "${AUDIT_RPC_PORT:-45360}" --target-height "$height" --target-hash "$block_hash" \
   --output "$output/historical-replay"
