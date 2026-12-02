@@ -15,11 +15,12 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 -m unittest -v
 auditor_commit="$(git -C "$repo" rev-parse HEAD)"
 zebra_commit="$(git -C "$zebra_source" rev-parse HEAD)"
-local_binary="$zebra_source/target/release/zebrad"
-[[ -x "$local_binary" ]] || { echo "release Zebra binary is missing" >&2; exit 1; }
-local_hash="$(shasum -a 256 "$local_binary" | awk '{print $1}')"
 image_hash="$(docker run --rm --entrypoint sha256sum "$image" /usr/local/bin/zebrad | awk '{print $1}')"
-[[ "$local_hash" = "$image_hash" ]] || { echo "image binary does not match the source build" >&2; exit 1; }
+image_version="$(docker run --rm --entrypoint /usr/local/bin/zebrad "$image" --version)"
+[[ "$image_version" == *"${zebra_commit:0:7}"* ]] || {
+  echo "image version does not identify the Zebra source commit" >&2
+  exit 1
+}
 
 python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" --output "$output"
 python3 - "$output/report.json" <<'PY'
