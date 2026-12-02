@@ -33,6 +33,8 @@ class RenderAuditReportTests(unittest.TestCase):
         self.assertIn("No passing audit is claimed", page)
         self.assertIn("InvalidDifficultyThreshold", page)
         self.assertIn("could not be completed", page)
+        self.assertIn("Both independently hosted", page)
+        self.assertIn("root cause is unestablished", page)
 
 
 if __name__ == "__main__":
