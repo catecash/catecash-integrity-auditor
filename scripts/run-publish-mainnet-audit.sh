@@ -29,12 +29,6 @@ rpc_port="${AUDIT_RPC_PORT:-45342}"
 }
 python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
   --rpc-port "$rpc_port" --output "$output"
-python3 - "$output/report.json" <<'PY'
-import json, sys
-with open(sys.argv[1]) as source: report = json.load(source)
-if report.get("status") != "passed": raise SystemExit("audit did not pass")
-PY
-
 provenance="$output/public-provenance.json"
 python3 - "$provenance" "$auditor_commit" "$zebra_commit" "$image_hash" <<'PY'
 import json, sys
@@ -44,33 +38,35 @@ with open(sys.argv[1], "w") as target:
     target.write("\n")
 PY
 
-read -r height block_hash < <(python3 - "$output/report.json" <<'PY'
+read -r status height block_hash < <(python3 - "$output/report.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as source: report=json.load(source)
-print(report["target_height"], report["target_hash"])
+if report.get("status") not in {"passed", "failed"}: raise SystemExit("audit has no terminal status")
+print(report["status"], report["target_height"], report["target_hash"])
 PY
 )
 report_id="${height}-${block_hash:0:16}"
+[[ "$status" == "passed" ]] || report_id="${report_id}-failed"
 report_dir="$repo/reports/$report_id"
 [[ ! -e "$report_dir" ]] || { echo "report already exists: $report_id" >&2; exit 1; }
 python3 "$repo/scripts/render_audit_report.py" --report "$output/report.json" \
   --provenance "$provenance" --output "$report_dir/index.html"
-python3 - "$repo/reports/latest.json" "$report_id" "$height" "$block_hash" <<'PY'
+python3 - "$repo/reports/latest.json" "$report_id" "$height" "$block_hash" "$status" <<'PY'
 import json, sys
 with open(sys.argv[1], "w") as target:
     json.dump({"report_id": sys.argv[2], "height": int(sys.argv[3]), "block_hash": sys.argv[4],
-               "path": f"reports/{sys.argv[2]}/index.html"}, target, indent=2)
+               "status": sys.argv[5], "path": f"reports/{sys.argv[2]}/index.html"}, target, indent=2)
     target.write("\n")
 PY
-python3 - "$repo/reports/index.html" "$report_id" "$height" "$block_hash" <<'PY'
+python3 - "$repo/reports/index.html" "$report_id" "$height" "$block_hash" "$status" <<'PY'
 import html, sys
-report_id, height, block_hash = map(html.escape, sys.argv[2:])
-page = f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cate Cash integrity audits</title><body><h1>Cate Cash integrity audits</h1><p><a href="{report_id}/">Mainnet audit through height {height}</a></p><p>Snapshot <code>{block_hash}</code>.</p></body></html>'''
+report_id, height, block_hash, status = map(html.escape, sys.argv[2:])
+page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cate Cash integrity audits</title></head><body><h1>Cate Cash integrity audits</h1><p><a href="{report_id}/">Mainnet audit target height {height} — {status.upper()}</a></p><p>Snapshot <code>{block_hash}</code>.</p></body></html>'''
 with open(sys.argv[1], "w") as target: target.write(page)
 PY
 
 git -C "$repo" add "reports/$report_id/index.html" reports/latest.json reports/index.html
 git -C "$repo" diff --cached --check
-git -C "$repo" commit -m "Archive mainnet audit at height $height"
+git -C "$repo" commit -m "Archive ${status^^} mainnet audit at height $height"
 git -C "$repo" push origin HEAD:main
 printf 'published report %s at commit %s\n' "$report_id" "$(git -C "$repo" rev-parse HEAD)"

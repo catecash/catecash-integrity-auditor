@@ -17,9 +17,22 @@ class RenderAuditReportTests(unittest.TestCase):
         self.assertIn("Input availability", page)
         self.assertIn("not an independent consensus implementation", page)
 
-    def test_failed_report_is_rejected(self):
-        with self.assertRaises(ValueError):
-            render({"status": "failed"}, {})
+    def test_failed_report_is_explicit_and_does_not_claim_completion(self):
+        report = {"status": "failed", "target_height": 10, "target_hash": "a" * 64,
+                  "started_at": "start", "finished_at": "finish", "image_id": "sha256:test",
+                  "validated_through_height": 5, "validated_through_hash": "b" * 64,
+                  "failure": {"height": 6, "block_hash": "c" * 64,
+                              "kind": "InvalidDifficultyThreshold",
+                              "block_difficulty_bits": "1f00aaaa",
+                              "expected_difficulty_bits": "2000bbbb"},
+                  "reference_start": {"reference-a": {"height": 10, "tip": "d" * 64}}}
+        provenance = {"binary_sha256": "e" * 64, "zebra_source_commit": "f" * 40,
+                      "auditor_source_commit": "1" * 40}
+        page = render(report, provenance)
+        self.assertIn(">FAILED<", page)
+        self.assertIn("No passing audit is claimed", page)
+        self.assertIn("InvalidDifficultyThreshold", page)
+        self.assertIn("could not be completed", page)
 
 
 if __name__ == "__main__":
