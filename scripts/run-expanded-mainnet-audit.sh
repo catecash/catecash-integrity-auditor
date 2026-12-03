@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: $0 CONFIG SEED IMAGE RULES_SOURCE BUILD_SOURCE CURRENT_FAILURE CURRENT_PROVENANCE OUTPUT HEIGHT HASH" >&2; exit 2; }
-[[ $# -eq 10 ]] || usage
+usage() { echo "usage: $0 CONFIG SEED IMAGE RULES_SOURCE BUILD_SOURCE CURRENT_FAILURE CURRENT_PROVENANCE ARCHIVE ARCHIVE_COMMIT OUTPUT HEIGHT HASH" >&2; exit 2; }
+[[ $# -eq 12 ]] || usage
 config="$1"; seed="$2"; image="$3"; rules_source="$4"; build_source="$5"
-current_failure="$6"; current_provenance="$7"; output="$8"; height="$9"; block_hash="${10}"
+current_failure="$6"; current_provenance="$7"; archive="$8"; archive_commit="$9"
+output="${10}"; height="${11}"; block_hash="${12}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ "$height" =~ ^[0-9]+$ && "$block_hash" =~ ^[0-9a-f]{64}$ ]] || usage
 [[ -f "$current_failure" && -f "$current_provenance" ]] || usage
@@ -38,22 +39,26 @@ else
     --batch-size "${REFERENCE_BATCH_SIZE:-100}" --output "$output/reference-coverage.json"
 fi
 [[ ! -e "$output/historical-replay" ]] || { echo "historical replay output already exists" >&2; exit 2; }
+python3 "$repo/scripts/check-archive-difficulty-cutover.py" --archive "$archive" \
+  --archive-commit "$archive_commit" --output "$output/difficulty-cutover.json"
 python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
   --rpc-port "${AUDIT_RPC_PORT:-45360}" --target-height "$height" --target-hash "$block_hash" \
   --timeout "${AUDIT_TIMEOUT:-7200}" \
   --output "$output/historical-replay"
 python3 - "$current_failure" "$current_provenance" "$output/historical-replay/report.json" "$output/reference-coverage.json" \
-  "$output/expanded-report.json" "$rules_commit" "$build_commit" "$image" "$config" <<'PY'
+  "$output/difficulty-cutover.json" "$output/expanded-report.json" "$rules_commit" "$build_commit" "$image" "$config" <<'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 current=json.loads(Path(sys.argv[1]).read_text()); current_provenance=json.loads(Path(sys.argv[2]).read_text())
 historical=json.loads(Path(sys.argv[3]).read_text()); coverage=json.loads(Path(sys.argv[4]).read_text())
+cutover=json.loads(Path(sys.argv[5]).read_text())
 if historical.get('status') != 'passed' or coverage.get('status') != 'passed':
     raise SystemExit('expanded checks did not complete')
-binary_hash=subprocess.check_output(['docker','run','--rm','--entrypoint','sha256sum',sys.argv[8],'/usr/local/bin/zebrad'],text=True).split()[0]
-config=json.loads(Path(sys.argv[9]).read_text())
-report={'status':'completed_with_current_source_failure','target_height':historical['target_height'],'target_hash':historical['target_hash'],'chain_config':{k:config[k] for k in ('network','genesis','subsidy_zat')},'current_source_failure':current,'historical_replay':historical,'reference_coverage':coverage,'provenance':{'current':current_provenance,'historical_rules_commit':sys.argv[6],'historical_build_commit':sys.argv[7],'historical_binary_sha256':binary_hash,'reference_binary_sha256':'b1803cd5df19fb7fec6ae24dfee5474f70dc87e601bdfcc9b45d6485ec78c760'}}
-Path(sys.argv[5]).write_text(json.dumps(report,indent=2)+'\n')
+if cutover.get('status') != 'passed': raise SystemExit('difficulty cutover evidence did not pass')
+binary_hash=subprocess.check_output(['docker','run','--rm','--entrypoint','sha256sum',sys.argv[9],'/usr/local/bin/zebrad'],text=True).split()[0]
+config=json.loads(Path(sys.argv[10]).read_text())
+report={'status':'completed_with_current_source_failure','target_height':historical['target_height'],'target_hash':historical['target_hash'],'chain_config':{k:config[k] for k in ('network','genesis','subsidy_zat')},'current_source_failure':current,'historical_replay':historical,'reference_coverage':coverage,'difficulty_cutover_evidence':cutover,'provenance':{'current':current_provenance,'historical_rules_commit':sys.argv[7],'historical_build_commit':sys.argv[8],'historical_binary_sha256':binary_hash,'reference_binary_sha256':'b1803cd5df19fb7fec6ae24dfee5474f70dc87e601bdfcc9b45d6485ec78c760'}}
+Path(sys.argv[6]).write_text(json.dumps(report,indent=2)+'\n')
 PY
 report_id="${height}-${block_hash:0:16}-expanded"
 python3 "$repo/scripts/render-expanded-report.py" --report "$output/expanded-report.json" --output "$repo/reports/$report_id/index.html"
