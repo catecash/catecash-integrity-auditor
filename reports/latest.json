@@ -1,7 +1,7 @@
 {
-  "report_id": "29006-002019dc3d0b7734-failed",
+  "report_id": "29006-002019dc3d0b7734-expanded",
   "height": 29006,
   "block_hash": "002019dc3d0b7734ca4414c347e2ae2e632b3b99b1c4036fd17abd06ebc0a39a",
-  "status": "failed",
-  "path": "reports/29006-002019dc3d0b7734-failed/index.html"
+  "status": "completed_with_current_source_failure",
+  "path": "reports/29006-002019dc3d0b7734-expanded/index.html"
 }
