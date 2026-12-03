@@ -38,13 +38,33 @@ else
     --target-hash "$block_hash" --raw-compare-from "$failure_height" \
     --batch-size "${REFERENCE_BATCH_SIZE:-100}" --output "$output/reference-coverage.json"
 fi
-[[ ! -e "$output/historical-replay" ]] || { echo "historical replay output already exists" >&2; exit 2; }
-python3 "$repo/scripts/check-archive-difficulty-cutover.py" --archive "$archive" \
-  --archive-commit "$archive_commit" --output "$output/difficulty-cutover.json"
-python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
-  --rpc-port "${AUDIT_RPC_PORT:-45360}" --target-height "$height" --target-hash "$block_hash" \
-  --timeout "${AUDIT_TIMEOUT:-7200}" \
-  --output "$output/historical-replay"
+if [[ -f "$output/difficulty-cutover.json" ]]; then
+  python3 - "$output/difficulty-cutover.json" "$archive_commit" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+if r.get('status') != 'passed' or r.get('archive_commit') != sys.argv[2]:
+    raise SystemExit('existing difficulty cutover evidence does not match the pinned archive')
+print('reusing completed difficulty-cutover evidence')
+PY
+else
+  python3 "$repo/scripts/check-archive-difficulty-cutover.py" --archive "$archive" \
+    --archive-commit "$archive_commit" --output "$output/difficulty-cutover.json"
+fi
+if [[ -f "$output/historical-replay/report.json" ]]; then
+  replay_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status"))' "$output/historical-replay/report.json")"
+  if [[ "$replay_status" == passed ]]; then
+    echo "reusing completed historical replay"
+  else
+    python3 "$repo/scripts/resume-e2e-postchecks.py" --config "$config" --image "$image" \
+      --rpc-port "${AUDIT_RPC_PORT:-45360}" --reference-coverage "$output/reference-coverage.json" \
+      --output "$output/historical-replay"
+  fi
+else
+  python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
+    --rpc-port "${AUDIT_RPC_PORT:-45360}" --target-height "$height" --target-hash "$block_hash" \
+    --timeout "${AUDIT_TIMEOUT:-7200}" \
+    --output "$output/historical-replay"
+fi
 python3 - "$current_failure" "$current_provenance" "$output/historical-replay/report.json" "$output/reference-coverage.json" \
   "$output/difficulty-cutover.json" "$output/expanded-report.json" "$rules_commit" "$build_commit" "$image" "$config" <<'PY'
 import hashlib, json, subprocess, sys

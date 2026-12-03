@@ -62,6 +62,22 @@ each canonical non-coinbase transaction ID through the snapshot height. Keep
 the report and verifier log together when investigating an invalid block or a
 chain split.
 
+### Expanded fixed-snapshot job
+
+`scripts/run-expanded-mainnet-audit.sh` is the on-demand job for a fixed height
+and hash. It records current-source failure evidence, checks every height against
+two read-only references, compares raw blocks after the failure, runs the
+empty-state historical-rules replay, checks the pinned archive difficulty
+window, renders static HTML, and publishes an immutable report. It takes
+explicit private config/seed inputs and has no recurring schedule.
+
+If reference RPC credentials rotate only after the semantic replay has already
+crossed its fixed target, the job can resume evidence collection from the
+preserved isolated verifier state with `scripts/resume-e2e-postchecks.py`. The
+recovery command refuses any other failure, requires checkpoint-height-zero and
+target-crossing evidence in the original log/report, validates the complete
+reference-coverage manifest, and records the retry in the final machine report.
+
 ## Run
 
 Copy `config.example.json` to ignored `config.json`. Set each node URL and
