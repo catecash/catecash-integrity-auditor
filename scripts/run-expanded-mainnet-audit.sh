@@ -7,7 +7,11 @@ config="$1"; seed="$2"; image="$3"; rules_source="$4"; build_source="$5"
 current_failure="$6"; current_provenance="$7"; output="$8"; height="$9"; block_hash="${10}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ "$height" =~ ^[0-9]+$ && "$block_hash" =~ ^[0-9a-f]{64}$ ]] || usage
-[[ ! -e "$output" && -f "$current_failure" && -f "$current_provenance" ]] || usage
+[[ -f "$current_failure" && -f "$current_provenance" ]] || usage
+if [[ -e "$output" && ! -f "$output/reference-coverage.json" ]]; then
+  echo "existing output does not contain reusable reference coverage" >&2
+  exit 2
+fi
 [[ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ]] || { echo "auditor worktree is not clean" >&2; exit 1; }
 python3 -m unittest -q
 rules_commit="$(git -C "$rules_source" rev-parse HEAD)"
@@ -20,11 +24,23 @@ git -C "$build_source" diff --quiet "$rules_commit" "$build_commit" -- \
 }
 mkdir -p "$output"
 failure_height="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failure"]["height"])' "$current_failure")"
-python3 "$repo/scripts/check-fixed-snapshot.py" --config "$config" --target-height "$height" \
-  --target-hash "$block_hash" --raw-compare-from "$failure_height" \
-  --batch-size "${REFERENCE_BATCH_SIZE:-100}" --output "$output/reference-coverage.json"
+if [[ -f "$output/reference-coverage.json" ]]; then
+  python3 - "$output/reference-coverage.json" "$height" "$block_hash" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+if report.get('status') != 'passed' or report.get('target_height') != int(sys.argv[2]) or report.get('target_hash') != sys.argv[3]:
+    raise SystemExit('existing reference coverage does not match the fixed snapshot')
+print('reusing completed fixed-snapshot reference coverage')
+PY
+else
+  python3 "$repo/scripts/check-fixed-snapshot.py" --config "$config" --target-height "$height" \
+    --target-hash "$block_hash" --raw-compare-from "$failure_height" \
+    --batch-size "${REFERENCE_BATCH_SIZE:-100}" --output "$output/reference-coverage.json"
+fi
+[[ ! -e "$output/historical-replay" ]] || { echo "historical replay output already exists" >&2; exit 2; }
 python3 "$repo/end_to_end.py" --config "$config" --seed "$seed" --image "$image" \
   --rpc-port "${AUDIT_RPC_PORT:-45360}" --target-height "$height" --target-hash "$block_hash" \
+  --timeout "${AUDIT_TIMEOUT:-7200}" \
   --output "$output/historical-replay"
 python3 - "$current_failure" "$current_provenance" "$output/historical-replay/report.json" "$output/reference-coverage.json" \
   "$output/expanded-report.json" "$rules_commit" "$build_commit" "$image" "$config" <<'PY'
